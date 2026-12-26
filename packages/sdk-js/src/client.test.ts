@@ -40,6 +40,83 @@ describe("EpsClient.call", () => {
 		expect(headers["secret-key-timestamp"]).toBe("1700000000000");
 	});
 
+	it("generates independent write references while preserving caller retry IDs", async () => {
+		const ids: string[] = [];
+		const client = new EpsClient({
+			developerKey: "dev123",
+			accessKey: "TEST_ACCESS_KEY_DO_NOT_USE",
+			environment: "sandbox",
+			fetch: async (_, init) => {
+				ids.push(JSON.parse(String(init?.body)).client_ref_id);
+				return Response.json({ status: 0 });
+			},
+		});
+		const params = Object.freeze({
+			customer_id: "9123456789",
+			initiator_id: "9962981729",
+			user_code: "20810200",
+			name: "Example",
+			dob: "1990-05-15",
+			residence_address: '["Example"]',
+		});
+		for (const extra of [
+			{},
+			{ client_ref_id: null },
+			{ client_ref_id: "retry-1" },
+		]) {
+			await client.call(
+				"dmt-onboard-sender",
+				Object.freeze({ ...params, ...extra }),
+			);
+		}
+		expect(ids[0]).toMatch(/^[0-9a-f]{20}$/);
+		expect(ids[1]).toMatch(/^[0-9a-f]{20}$/);
+		expect(ids[0]).not.toBe(ids[1]);
+		expect(ids[2]).toBe("retry-1");
+	});
+
+	it("preserves explicit GET references and generates independent IDs at a fixed clock", async () => {
+		const ids: string[] = [];
+		const client = new EpsClient({
+			developerKey: "dev123",
+			accessKey: "TEST_ACCESS_KEY_DO_NOT_USE",
+			environment: "sandbox",
+			initiatorId: "9962981729",
+			userCode: "20810200",
+			now: () => 1700000000000,
+			fetch: async (url, init) => {
+				if (init?.method === "GET") {
+					expect(
+						new URL(String(url)).searchParams.getAll("client_ref_id"),
+					).toEqual(["query-1"]);
+					expect(init.body).toBeUndefined();
+				} else {
+					ids.push(JSON.parse(String(init?.body)).client_ref_id);
+				}
+				return Response.json({ status: 0 });
+			},
+		});
+		await client.call("dmt-get-sender", {
+			customer_id: "9123456789",
+			client_ref_id: "query-1",
+		});
+		const params = Object.freeze({
+			customer_id: "9123456789",
+			name: "Example",
+			dob: "1990-05-15",
+			residence_address: '["Example"]',
+			client_ref_id: undefined,
+		});
+		await Promise.all(
+			Array.from({ length: 64 }, () =>
+				client.call("dmt-onboard-sender", params),
+			),
+		);
+		expect(new Set(ids).size).toBe(64);
+		for (const id of ids) expect(id).toMatch(/^[0-9a-f]{20}$/);
+		expect(params.client_ref_id).toBeUndefined();
+	});
+
 	it("puts non-path params in the query string for GET (no body)", async () => {
 		const fetchMock = vi.fn(
 			async (_url: RequestInfo | URL, _init?: RequestInit) =>
@@ -65,6 +142,7 @@ describe("EpsClient.call", () => {
 		expect(String(url)).toContain("initiator_id=9962981729");
 		expect(String(url)).toContain("user_code=20810200");
 		expect(String(url)).not.toContain("{customer_id}");
+		expect(String(url)).not.toContain("client_ref_id");
 		expect(init!.body).toBeUndefined();
 	});
 
@@ -235,7 +313,7 @@ describe("EpsClient.call", () => {
 		// aadhar_front exercises the path-string branch (read from disk) using
 		// this test file itself as a real, readable file.
 		const selfPath = fileURLToPath(import.meta.url);
-		await client.call("aeps-activate-fingpay", {
+		const upload = {
 			initiator_id: "9962981729",
 			user_code: "20810200",
 			modelname: "Morpho 1300E3",
@@ -245,7 +323,14 @@ describe("EpsClient.call", () => {
 			pan_card: new Blob(["pan"], { type: "image/jpeg" }),
 			aadhar_front: selfPath,
 			aadhar_back: new Blob(["back"]),
+		};
+		await client.call("aeps-activate-fingpay", upload);
+		await client.call("aeps-activate-fingpay", {
+			...upload,
+			client_ref_id: "retry-upload",
 		});
+		const retry = fetchMock.mock.calls[1][1]!.body as FormData;
+		expect(retry.getAll("client_ref_id")).toEqual(["retry-upload"]);
 		const [url, init] = fetchMock.mock.calls[0];
 		expect(String(url)).toContain(
 			"/admin/network/agent/20810200/aeps-fingpay/activate",
@@ -255,6 +340,7 @@ describe("EpsClient.call", () => {
 		expect(headers["secret-key"]).toBe(GOLDEN); // still signed
 		const body = init!.body as FormData;
 		expect(body).toBeInstanceOf(FormData);
+		expect(body.get("client_ref_id")).toMatch(/^[0-9a-f]{20}$/);
 		expect(body.get("modelname")).toBe("Morpho 1300E3");
 		// Object fields become JSON-string form fields.
 		expect(body.get("office_address")).toBe(JSON.stringify(address));

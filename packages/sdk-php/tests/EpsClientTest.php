@@ -36,7 +36,49 @@ final class EpsClientTest extends TestCase
         $this->assertStringContainsString('initiator_id=9962981729', $target['url']);
         $this->assertStringContainsString('user_code=20810200', $target['url']);
         $this->assertStringNotContainsString('{customer_id}', $target['url']);
+        $this->assertStringNotContainsString('client_ref_id', $target['url']);
         $this->assertNull($target['body']);
+    }
+
+    public function testReferenceWithFixedClockAndExplicitGet(): void
+    {
+        $client = new EpsClient('dev123', 'TEST_ACCESS_KEY_DO_NOT_USE', 'sandbox',
+            initiatorId: '9962981729', userCode: '20810200', now: fn () => 1700000000000);
+        $target = $client->resolveTarget('dmt-get-sender', [
+            'customer_id' => '9123456789', 'client_ref_id' => 'query-1',
+        ]);
+        parse_str(parse_url($target['url'], PHP_URL_QUERY), $query);
+        $this->assertSame('query-1', $query['client_ref_id']);
+        $this->assertNull($target['body']);
+        $params = ['customer_id' => '9123456789', 'name' => 'Example',
+            'dob' => '1990-05-15', 'residence_address' => '["Example"]'];
+        $ids = [];
+        for ($i = 0; $i < 64; $i++) {
+            $target = $client->resolveTarget('dmt-onboard-sender', $params);
+            $id = json_decode($target['body'], true)['client_ref_id'];
+            $this->assertMatchesRegularExpression('/^[0-9a-f]{20}$/', $id);
+            $ids[] = $id;
+        }
+        $this->assertCount(64, array_unique($ids));
+        $this->assertArrayNotHasKey('client_ref_id', $params);
+    }
+
+    public function testWriteReferences(): void
+    {
+        $client = new EpsClient('dev123', 'TEST_ACCESS_KEY_DO_NOT_USE', 'sandbox');
+        $params = [
+            'customer_id' => '9123456789', 'initiator_id' => '9962981729', 'user_code' => '20810200',
+            'name' => 'Example', 'dob' => '1990-05-15', 'residence_address' => '["Example"]',
+        ];
+        $ids = [];
+        foreach ([[], ['client_ref_id' => null], ['client_ref_id' => 'retry-1']] as $extra) {
+            $target = $client->resolveTarget('dmt-onboard-sender', $params + $extra);
+            $ids[] = json_decode($target['body'], true)['client_ref_id'];
+        }
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{20}$/', $ids[0]);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{20}$/', $ids[1]);
+        $this->assertNotSame($ids[0], $ids[1]);
+        $this->assertSame('retry-1', $ids[2]);
     }
 
     public function testThrowsWhenRequiredParamMissing(): void
@@ -116,7 +158,7 @@ final class EpsClientTest extends TestCase
     {
         $client = new EpsClient('dev123', 'TEST_ACCESS_KEY_DO_NOT_USE', 'sandbox', now: fn () => 1700000000000);
         $address = ['line' => 'Shop 5', 'city' => 'Patna', 'state' => 'Bihar', 'pincode' => '800001'];
-        $target = $client->resolveTarget('aeps-activate-fingpay', [
+        $upload = [
             'initiator_id' => '9962981729',
             'user_code' => '20810200',
             'modelname' => 'Morpho 1300E3',
@@ -127,13 +169,17 @@ final class EpsClientTest extends TestCase
             'pan_card' => __FILE__,
             'aadhar_front' => new \CURLFile(__FILE__),
             'aadhar_back' => __FILE__,
-        ]);
+        ];
+        $target = $client->resolveTarget('aeps-activate-fingpay', $upload);
+        $retry = $client->resolveTarget('aeps-activate-fingpay', $upload + ['client_ref_id' => 'retry-upload']);
+        $this->assertSame('retry-upload', $retry['body']['client_ref_id']);
         $this->assertStringContainsString('/admin/network/agent/20810200/aeps-fingpay/activate', $target['url']);
         $this->assertTrue($target['multipart']);
         $this->assertIsArray($target['body']);
         $this->assertInstanceOf(\CURLFile::class, $target['body']['pan_card']);
         $this->assertInstanceOf(\CURLFile::class, $target['body']['aadhar_front']);
         // Array fields become JSON-string form fields.
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{20}$/', $target['body']['client_ref_id']);
         $this->assertSame(json_encode($address), $target['body']['office_address']);
         $this->assertSame('Morpho 1300E3', $target['body']['modelname']);
     }

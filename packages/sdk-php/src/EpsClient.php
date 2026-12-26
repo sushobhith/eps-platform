@@ -106,6 +106,9 @@ final class EpsClient
             'initiator_id' => $this->initiatorId,
             'user_code' => $this->userCode,
         ], fn ($v) => $v !== null);
+        if ($endpoint['method'] !== 'GET') {
+            $params['client_ref_id'] ??= bin2hex(random_bytes(10));
+        }
         $params = array_merge($defaults, $params);
 
         // Spec-driven guard: every requiredParam (from the API spec, baked into the

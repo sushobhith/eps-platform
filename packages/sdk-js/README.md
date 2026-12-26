@@ -79,3 +79,7 @@ Object params (like `office_address`) are serialized as JSON form fields; the `c
 `initiatorId` / `userCode` are near-constant per developer, so set them once on the client. They are injected into every call as the wire params `initiator_id` / `user_code` (note the snake_case wire names) — override either for a single call by passing it in `params`.
 
 A standalone `signSecretKey(accessKey, timestamp)` helper is also exported if you need to sign requests yourself.
+
+### Request references
+
+Non-GET calls generate a fresh 20-character hexadecimal `client_ref_id` when omitted or null, including multipart uploads. For retries of the same logical operation, supply the same explicit reference on each attempt. GET calls never generate a reference.
